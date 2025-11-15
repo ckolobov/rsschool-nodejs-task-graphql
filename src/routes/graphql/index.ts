@@ -1,7 +1,9 @@
 import { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
 import { createGqlResponseSchema, gqlResponseSchema } from './schemas.js';
 import {
-  graphql,
+  parse,
+  validate,
+  execute,
   GraphQLSchema,
   GraphQLObjectType,
   GraphQLString,
@@ -13,6 +15,7 @@ import {
   GraphQLInputObjectType,
   GraphQLEnumType,
 } from 'graphql';
+import depthLimit from 'graphql-depth-limit';
 import { UUIDType } from './types/uuid.js';
 
 // Type definitions for resolver arguments and parent objects
@@ -478,9 +481,22 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
     async handler(req) {
       const { query, variables } = req.body;
 
-      const result = await graphql({
+      // Parse the query
+      const document = parse(query);
+
+      // Validate with depth limit
+      const validationErrors = validate(schema, document, [depthLimit(5)]);
+
+      if (validationErrors.length > 0) {
+        return {
+          errors: validationErrors,
+        };
+      }
+
+      // Execute the query
+      const result = await execute({
         schema,
-        source: query,
+        document,
         variableValues: variables,
       });
 
