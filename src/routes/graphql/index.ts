@@ -14,8 +14,11 @@ import {
   GraphQLNonNull,
   GraphQLInputObjectType,
   GraphQLEnumType,
+  GraphQLResolveInfo,
 } from 'graphql';
 import depthLimit from 'graphql-depth-limit';
+import DataLoader from 'dataloader';
+import { parseResolveInfo, ResolveTree } from 'graphql-parse-resolve-info';
 import { UUIDType } from './types/uuid.js';
 
 // Type definitions for resolver arguments and parent objects
@@ -23,6 +26,21 @@ interface UserParent {
   id: string;
   name: string;
   balance: number;
+  userSubscribedTo?: Array<{ subscriberId: string; authorId: string }>;
+  subscribedToUser?: Array<{ subscriberId: string; authorId: string }>;
+}
+
+interface MemberTypeParent {
+  id: string;
+  discount: number;
+  postsLimitPerMonth: number;
+}
+
+interface Loaders {
+  userLoader: DataLoader<string, UserParent | null>;
+  profileLoader: DataLoader<string, ProfileParent | null>;
+  postsByAuthorLoader: DataLoader<string, Array<{ id: string; title: string; content: string; authorId: string }>>;
+  memberTypeLoader: DataLoader<string, MemberTypeParent | null>;
 }
 
 interface ProfileParent {
@@ -95,8 +113,71 @@ interface SubscribeArgs {
   authorId: string;
 }
 
+// Helper function to check which subscription fields are needed
+const getSubscriptionFields = (info: GraphQLResolveInfo): { userSubscribedTo: boolean; subscribedToUser: boolean } => {
+  const parsedInfo = parseResolveInfo(info) as ResolveTree;
+  if (!parsedInfo || !parsedInfo.fieldsByTypeName.User) {
+    return { userSubscribedTo: false, subscribedToUser: false };
+  }
+  const fields = parsedInfo.fieldsByTypeName.User;
+  return {
+    userSubscribedTo: !!fields.userSubscribedTo,
+    subscribedToUser: !!fields.subscribedToUser,
+  };
+};
+
 const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
   const { prisma } = fastify;
+
+  // Create dataloaders
+  const createLoaders = (): Loaders => {
+    const userLoader = new DataLoader<string, UserParent | null>(async (ids) => {
+      const users = await prisma.user.findMany({
+        where: { id: { in: [...ids] } },
+      });
+      const userMap = new Map(users.map((user) => [user.id, user]));
+      return ids.map((id) => userMap.get(id) || null);
+    });
+
+    const profileLoader = new DataLoader<string, ProfileParent | null>(async (userIds) => {
+      const profiles = await prisma.profile.findMany({
+        where: { userId: { in: [...userIds] } },
+      });
+      const profileMap = new Map(profiles.map((profile) => [profile.userId, profile]));
+      return userIds.map((userId) => profileMap.get(userId) || null);
+    });
+
+    const postsByAuthorLoader = new DataLoader<string, Array<{ id: string; title: string; content: string; authorId: string }>>(
+      async (authorIds) => {
+        const posts = await prisma.post.findMany({
+          where: { authorId: { in: [...authorIds] } },
+        });
+        const postsByAuthor = new Map<string, Array<{ id: string; title: string; content: string; authorId: string }>>();
+        for (const post of posts) {
+          if (!postsByAuthor.has(post.authorId)) {
+            postsByAuthor.set(post.authorId, []);
+          }
+          postsByAuthor.get(post.authorId)!.push(post);
+        }
+        return authorIds.map((authorId) => postsByAuthor.get(authorId) || []);
+      }
+    );
+
+    const memberTypeLoader = new DataLoader<string, MemberTypeParent | null>(async (ids) => {
+      const memberTypes = await prisma.memberType.findMany({
+        where: { id: { in: [...ids] } },
+      });
+      const memberTypeMap = new Map(memberTypes.map((mt) => [mt.id, mt]));
+      return ids.map((id) => memberTypeMap.get(id) || null);
+    });
+
+    return {
+      userLoader,
+      profileLoader,
+      postsByAuthorLoader,
+      memberTypeLoader,
+    };
+  };
 
   const MemberTypeIdEnum = new GraphQLEnumType({
     name: 'MemberTypeId',
@@ -132,10 +213,8 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
       yearOfBirth: { type: new GraphQLNonNull(GraphQLInt) },
       memberType: {
         type: new GraphQLNonNull(MemberTypeType),
-        resolve: async (parent: ProfileParent) => {
-          return prisma.memberType.findUnique({
-            where: { id: parent.memberTypeId },
-          });
+        resolve: async (parent: ProfileParent, _args: unknown, context: { loaders: Loaders }) => {
+          return context.loaders.memberTypeLoader.load(parent.memberTypeId);
         },
       },
     },
@@ -149,23 +228,25 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
       balance: { type: new GraphQLNonNull(GraphQLFloat) },
       profile: {
         type: ProfileType,
-        resolve: async (parent: UserParent) => {
-          return prisma.profile.findUnique({
-            where: { userId: parent.id },
-          });
+        resolve: async (parent: UserParent, _args: unknown, context: { loaders: Loaders }) => {
+          return context.loaders.profileLoader.load(parent.id);
         },
       },
       posts: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(PostType))),
-        resolve: async (parent: UserParent) => {
-          return prisma.post.findMany({
-            where: { authorId: parent.id },
-          });
+        resolve: async (parent: UserParent, _args: unknown, context: { loaders: Loaders }) => {
+          return context.loaders.postsByAuthorLoader.load(parent.id);
         },
       },
       userSubscribedTo: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(UserType))),
-        resolve: async (parent: UserParent) => {
+        resolve: async (parent: UserParent, _args: unknown, context: { loaders: Loaders }) => {
+          // If we have the data pre-loaded, use it
+          if (parent.userSubscribedTo) {
+            const authorIds = parent.userSubscribedTo.map((sub) => sub.authorId);
+            return context.loaders.userLoader.loadMany(authorIds);
+          }
+          // Otherwise fallback to query
           return prisma.user.findMany({
             where: {
               subscribedToUser: {
@@ -177,7 +258,13 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
       },
       subscribedToUser: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(UserType))),
-        resolve: async (parent: UserParent) => {
+        resolve: async (parent: UserParent, _args: unknown, context: { loaders: Loaders }) => {
+          // If we have the data pre-loaded, use it
+          if (parent.subscribedToUser) {
+            const subscriberIds = parent.subscribedToUser.map((sub) => sub.subscriberId);
+            return context.loaders.userLoader.loadMany(subscriberIds);
+          }
+          // Otherwise fallback to query
           return prisma.user.findMany({
             where: {
               userSubscribedTo: {
@@ -264,8 +351,30 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
       },
       users: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(UserType))),
-        resolve: async () => {
-          return prisma.user.findMany();
+        resolve: async (_parent, _args: unknown, context: { loaders: Loaders }, info: GraphQLResolveInfo) => {
+          // Check which subscription fields are needed
+          const subscriptionFields = getSubscriptionFields(info);
+
+          // Build include object based on what's needed
+          const includeObj: { userSubscribedTo?: boolean; subscribedToUser?: boolean } = {};
+          if (subscriptionFields.userSubscribedTo) {
+            includeObj.userSubscribedTo = true;
+          }
+          if (subscriptionFields.subscribedToUser) {
+            includeObj.subscribedToUser = true;
+          }
+
+          // Fetch users with selected subscriptions
+          const users = await prisma.user.findMany({
+            include: Object.keys(includeObj).length > 0 ? includeObj : undefined,
+          });
+
+          // Pre-populate the userLoader cache
+          for (const user of users) {
+            context.loaders.userLoader.prime(user.id, user);
+          }
+
+          return users;
         },
       },
       user: {
@@ -273,10 +382,8 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
         args: {
           id: { type: new GraphQLNonNull(UUIDType) },
         },
-        resolve: async (_parent, args: IdArgs) => {
-          return prisma.user.findUnique({
-            where: { id: args.id },
-          });
+        resolve: async (_parent, args: IdArgs, context: { loaders: Loaders }) => {
+          return context.loaders.userLoader.load(args.id);
         },
       },
       posts: {
@@ -481,6 +588,9 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
     async handler(req) {
       const { query, variables } = req.body;
 
+      // Create fresh loaders for this request
+      const loaders = createLoaders();
+
       // Parse the query
       const document = parse(query);
 
@@ -493,11 +603,12 @@ const plugin: FastifyPluginAsyncTypebox = async (fastify) => {
         };
       }
 
-      // Execute the query
+      // Execute the query with context containing loaders
       const result = await execute({
         schema,
         document,
         variableValues: variables,
+        contextValue: { loaders },
       });
 
       return result;
