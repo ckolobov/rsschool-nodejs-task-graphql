@@ -20,98 +20,21 @@ import depthLimit from 'graphql-depth-limit';
 import DataLoader from 'dataloader';
 import { parseResolveInfo, ResolveTree } from 'graphql-parse-resolve-info';
 import { UUIDType } from './types/uuid.js';
-
-// Type definitions for resolver arguments and parent objects
-interface UserParent {
-  id: string;
-  name: string;
-  balance: number;
-  userSubscribedTo?: Array<{ subscriberId: string; authorId: string }>;
-  subscribedToUser?: Array<{ subscriberId: string; authorId: string }>;
-}
-
-interface MemberTypeParent {
-  id: string;
-  discount: number;
-  postsLimitPerMonth: number;
-}
-
-interface Loaders {
-  userLoader: DataLoader<string, UserParent | null>;
-  profileLoader: DataLoader<string, ProfileParent | null>;
-  postsByAuthorLoader: DataLoader<string, Array<{ id: string; title: string; content: string; authorId: string }>>;
-  memberTypeLoader: DataLoader<string, MemberTypeParent | null>;
-}
-
-interface ProfileParent {
-  id: string;
-  isMale: boolean;
-  yearOfBirth: number;
-  userId: string;
-  memberTypeId: string;
-}
-
-interface CreateUserArgs {
-  dto: {
-    name: string;
-    balance: number;
-  };
-}
-
-interface ChangeUserArgs {
-  id: string;
-  dto: {
-    name?: string;
-    balance?: number;
-  };
-}
-
-interface CreatePostArgs {
-  dto: {
-    title: string;
-    content: string;
-    authorId: string;
-  };
-}
-
-interface ChangePostArgs {
-  id: string;
-  dto: {
-    title?: string;
-    content?: string;
-  };
-}
-
-interface CreateProfileArgs {
-  dto: {
-    isMale: boolean;
-    yearOfBirth: number;
-    userId: string;
-    memberTypeId: string;
-  };
-}
-
-interface ChangeProfileArgs {
-  id: string;
-  dto: {
-    isMale?: boolean;
-    yearOfBirth?: number;
-    memberTypeId?: string;
-  };
-}
-
-interface IdArgs {
-  id: string;
-}
-
-interface MemberTypeIdArgs {
-  id: string;
-}
-
-interface SubscribeArgs {
-  userId: string;
-  authorId: string;
-}
+import {
+  UserParent,
+  MemberTypeParent,
+  Loaders,
+  ProfileParent,
+  CreateUserArgs,
+  ChangeUserArgs,
+  CreatePostArgs,
+  ChangePostArgs,
+  CreateProfileArgs,
+  ChangeProfileArgs,
+  IdArgs,
+  MemberTypeIdArgs,
+  SubscribeArgs,
+} from './ts-types.js';
 
 // Helper function to check which subscription fields are needed
 const getSubscriptionFields = (info: GraphQLResolveInfo): { userSubscribedTo: boolean; subscribedToUser: boolean } => {
